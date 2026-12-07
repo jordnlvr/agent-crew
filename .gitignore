@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.agent-crew/
+*.bak-*
+.env
+.env.*
+.DS_Store
+Thumbs.db

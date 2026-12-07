@@ -1,0 +1,57 @@
+{
+  "name": "agent-crew",
+  "version": "0.1.0",
+  "description": "Cross-platform multi-model coding-agent orchestrator CLI — dispatch role contracts across Claude, Codex, and Gemini with isolated git worktrees, hard timeout watchdogs, mandatory cross-provider review, and Cloudroom-compatible status receipts.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Kelly Seale <kelly@kellyseale.com>",
+  "homepage": "https://github.com/jordnlvr/agent-crew#readme",
+  "bugs": {
+    "url": "https://github.com/jordnlvr/agent-crew/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jordnlvr/agent-crew.git"
+  },
+  "keywords": [
+    "ai-agents",
+    "multi-agent",
+    "orchestration",
+    "claude-code",
+    "codex",
+    "gemini",
+    "code-review",
+    "git-worktree",
+    "cli",
+    "developer-tools"
+  ],
+  "bin": {
+    "agent-crew": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "roles",
+    "skills",
+    "LICENSE",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test test/*.test.ts"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3"
+  }
+}
