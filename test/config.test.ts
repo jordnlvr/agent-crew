@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { buildProviderInvocation, getDefaultConfig, initProjectConfig, loadConfig } from "../dist/index.js";
 
 async function project(t: TestContext): Promise<string> {
-  const cwd = await mkdtemp(join(tmpdir(), "agent-crew-config-"));
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), "agent-crew-config-")));
   t.after(() => rm(cwd, { force: true, recursive: true }));
   return cwd;
 }

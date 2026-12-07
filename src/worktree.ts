@@ -1,8 +1,25 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
+
+async function canonicalPath(target: string): Promise<string> {
+  const abs = resolve(target);
+  const tail: string[] = [];
+  let cursor = abs;
+  while (true) {
+    try {
+      const base = await realpath(cursor);
+      return tail.length ? join(base, ...tail.reverse()) : base;
+    } catch {
+      const parent = dirname(cursor);
+      if (parent === cursor) return abs;
+      tail.push(cursor.slice(parent.length).replace(/^[/\\]+/, ""));
+      cursor = parent;
+    }
+  }
+}
 
 const exec = promisify(execFile);
 
@@ -61,11 +78,13 @@ export async function captureWorktreeDiff(
     await writeFile(join(objects, "info", "alternates"), `${existingObjects}\n`);
     if (baseCommit) await git(root, ["read-tree", baseCommit], env);
     // Keep progress artifacts out of patches even when the project does not gitignore them.
-    const exclusions = ignoredPaths.flatMap((file) => {
-      const rel = relative(root, file);
-      if (!rel || isAbsolute(rel) || rel === ".." || rel.startsWith(`..${sep}`)) return [];
-      return [`:(exclude,literal)${rel.split(sep).join("/")}`];
-    });
+    const realRoot = await canonicalPath(root);
+    const exclusions: string[] = [];
+    for (const file of ignoredPaths) {
+      const rel = relative(realRoot, await canonicalPath(file));
+      if (!rel || isAbsolute(rel) || rel === ".." || rel.startsWith(`..${sep}`)) continue;
+      exclusions.push(`:(exclude,literal)${rel.split(sep).join("/")}`);
+    }
     const paths = [".", ...exclusions];
     await git(root, ["add", "-A", "--", ...paths], env);
     const args = ["diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "--no-color"];
