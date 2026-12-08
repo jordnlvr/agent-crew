@@ -1,6 +1,6 @@
 {
   "name": "@jordnlvr/agent-crew",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Cross-platform multi-model coding-agent orchestrator CLI — dispatch role contracts across Claude, Codex, and Gemini with isolated git worktrees, hard timeout watchdogs, mandatory cross-provider review, and Cloudroom-compatible status receipts.",
   "type": "module",
   "license": "MIT",
