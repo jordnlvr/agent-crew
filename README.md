@@ -1,8 +1,33 @@
 # agent-crew
 
-Dispatch coding tasks across Claude, Codex, Gemini, or custom commands. Requires Node 22+ and has zero runtime npm dependencies.
+Cross-platform multi-model coding-agent dispatcher. Zero runtime dependencies, zero `tmux`, mandatory cross-provider review, and commit-bound [`pr-proof-gate`](https://github.com/jordnlvr/pr-proof-gate) receipts.
 
-## Install and check readiness
+```text
+  task brief
+      │
+      ▼
+  ┌───────────────────┐     isolated git worktree
+  │  builder (Codex)  │ ──────────────────────────►  <run-id>.diff
+  │  + --verify cmd   │                              <run-id>.md
+  └─────────┬─────────┘                              <run-id>.status.json
+            │ hard timeout watchdog                  <run-id>.proof.json
+            ▼  (taskkill /T /F | SIGTERM→SIGKILL)
+  ┌───────────────────┐
+  │ reviewer (Claude) │ ◄── fails closed if same provider family
+  └─────────┬─────────┘
+            ▼
+  pr-proof-gate verify ──► PASS / FAIL against exact PR HEAD SHA
+```
+
+### The problem with single-model loops
+
+When the same model writes a patch and reviews it, it tends to nod along with its own blind spots. And most open-source multi-agent orchestrators wrap `tmux`, which leaves native Windows developers out in the cold.
+
+`agent-crew` runs directly on Node 22+ across **Windows, macOS, and Linux** using only the standard library. It feeds prompts over `stdin` (no shell-quoting or argv length blowups), isolates edits in disposable Git worktrees, kills runaway subprocess trees cleanly, refuses to let a model family review its own code unless you pass `--allow-same-provider`, and emits schema v1 proof receipts verified against the exact Git commit.
+
+---
+
+### Install and check readiness
 
 ```sh
 npx --yes --package=@jordnlvr/agent-crew@0.2.0 -- agent-crew doctor --json
@@ -11,26 +36,26 @@ agent-crew init
 agent-crew roles
 ```
 
-`doctor [--cwd <dir>] [--json] [--strict]` checks Git and each configured provider executable with a bounded `--version` probe. It checks executable availability and version, without making model calls or checking sign-in. With `--strict`, any failed probe returns exit code 1.
+`doctor [--cwd <dir>] [--json] [--strict]` checks Git and each configured provider executable with a bounded `--version` probe — no model calls or sign-in required. Pass `--strict` to exit `1` if Git or any configured provider is unavailable.
 
-Edit `agent-crew.json` to set role models, timeouts, and custom commands such as `["my-runner", "--model", "{{model}}"]` for the `custom` provider.
+---
 
-## Run and review
+### Run and cross-provider review
 
 ```sh
-agent-crew run builder --worktree --task "Handle empty config files and add regression tests"
-agent-crew review --builder-provider codex --diff-file path/to/builder.diff
+agent-crew run builder --worktree --verify "npm test" --task "Handle empty config files and add regression tests"
+agent-crew review --builder-provider codex --diff-file .agent-crew/runs/<run-id>.diff
 ```
 
-`--worktree` runs the worker in an isolated checkout. `--verify <command>` runs an explicit shell command in the worker's checkout after a successful worker exit, within the same timeout. Failure fails the run. Verification output and timing are recorded in the run's artifacts.
+- `--worktree` runs the worker in an isolated Git checkout.
+- `--verify <command>` runs a bounded shell verification command inside the worker's checkout after a successful exit. Failure fails the run and records exit code, duration, and `.verify.log`.
+- Cross-provider review is enforced by default (asking Codex to review Codex's own diff exits `2` immediately). Start reviewer output with `PASS`, `FAIL`, or `COMMENT` to record a deterministic `reviewVerdict` (`approve`, `request-changes`, `comment`, or `inconclusive`).
 
-Cross-provider review is enforced by default. Start reviewer output with `PASS`, `FAIL`, or `COMMENT` to issue an explicit verdict. A successful review process can still report requested changes or an inconclusive verdict. Inspect `reviewVerdict` in the run status.
+---
 
-Use `list`, `status <runId>`, or `inspect <runId>` to find the report and any captured diff. The `<runId>.status.json` format stays at schema version 1 for Cloudroom's [thread-activity feed](https://github.com/jordnlvr/cloudroom-plugins/tree/main/room-plugin-thread-activity#external-worker-settings).
+### Verify receipts against a PR commit
 
-## Verify receipts against a PR commit
-
-From the committed PR checkout, use a role that leaves the checkout intact. Put the receipt directory outside the checkout or in a Git-ignored path. Save this policy as `proof-policy.json`.
+Save a `proof-policy.json` in your repository and write proof receipts outside the checkout (or in a Git-ignored folder):
 
 ```json
 {
@@ -47,6 +72,33 @@ agent-crew review --builder-provider codex --diff-file ../pr.diff --proof-out ..
 npx --yes @jordnlvr/pr-proof-gate@0.1.0 verify --head HEAD --policy ./proof-policy.json --receipts ../receipts
 ```
 
-`--proof-out <dir>` writes a v1 check or review receipt. A check defaults to the name `verify` with `--verify` and to the role ID otherwise. Without `--verify`, it reports the worker run outcome.
+Use `agent-crew proof-export <runId> --out <dir>` to regenerate a `pr-proof-gate` v1 receipt from any completed run (`--runs-dir`, `--check-name`, `--head-sha`, `--json`).
 
-Use `agent-crew proof-export <runId> --out <dir>` to regenerate a receipt from a completed run. It accepts `--runs-dir`, `--check-name`, `--head-sha`, and `--json`. If no Git HEAD was recorded, supply the full SHA of the commit the evidence applies to with `--head-sha`. For commit-bound evidence, run checks and review the matching diff on the committed PR checkout.
+---
+
+### Design choices
+
+- **Zero dependencies:** Runs solely on Node 22+ standard library (`node:child_process`, `node:fs`, `node:util` `parseArgs`, `node:test`). No framework tree to audit or break.
+- **Process-tree teardown that actually works on Windows:** Timed-out workers often spawn child compilers or test runners. On Windows, `agent-crew` tears down the whole tree via `taskkill /PID <pid> /T /F`; on POSIX it detaches the worker into its own process group and escalates `SIGTERM` → `SIGKILL`.
+- **Clean diff capture without touching your index:** Even without `--worktree`, diff capture uses a temporary `GIT_INDEX_FILE` + `GIT_OBJECT_DIRECTORY` outside the repo and excludes run artifacts automatically.
+- **Atomic receipts compatible with Cloudroom:** Every run writes `<id>.status.json` (`schemaVersion: 1`), `<id>.md`, and `<id>.diff`. Point the [`thread-activity`](https://github.com/jordnlvr/cloudroom-plugins/tree/main/room-plugin-thread-activity#external-worker-settings) Cloudroom plugin's `json-folder` mode at `.agent-crew/runs` to watch CLI runs live in Cloudroom's sidebar.
+
+---
+
+### Commands
+
+Edit `agent-crew.json` (generated by `agent-crew init`) to customize roles, timeouts, models, or custom CLI templates (`"provider": "custom"`, `"command": ["my-runner", "--model", "{{model}}"]`). Starter prompts live in [`roles/`](./roles/) and the drop-in agent skill lives in [`skills/agent-crew/SKILL.md`](./skills/agent-crew/SKILL.md).
+
+| Command | Purpose |
+| --- | --- |
+| `agent-crew init` | Write a starter `agent-crew.json` |
+| `agent-crew doctor [--json] [--strict]` | Probe Git and configured provider executables |
+| `agent-crew roles [--json]` | Print configured roles, providers, and timeouts |
+| `agent-crew run <role> --task "..."` | Run a role (`--task-file`, `--worktree`, `--verify`, `--proof-out`, `--timeout`) |
+| `agent-crew review --builder-provider <p>` | Enforce cross-provider review (`--diff-file`, `--role`, `--proof-out`, `--allow-same-provider`) |
+| `agent-crew proof-export <runId> --out <dir>` | Export a `pr-proof-gate` v1 receipt from a completed run |
+| `agent-crew list` / `status <id>` / `inspect <id>` | Inspect recorded runs and artifact paths |
+
+---
+
+[![CI](https://github.com/jordnlvr/agent-crew/actions/workflows/ci.yml/badge.svg)](https://github.com/jordnlvr/agent-crew/actions/workflows/ci.yml) · MIT License · Node 22+ · 0 runtime deps
