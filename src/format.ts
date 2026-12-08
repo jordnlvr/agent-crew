@@ -62,7 +62,7 @@ export function formatRunSummary(receipt: RunStatusReceipt): string {
   const title = singleLine(receipt.title);
   const summary = singleLine(receipt.summary);
   const lines = [
-    `[${stateBadges[receipt.state]}] ${singleLine(receipt.id)}${title ? `  ${title}` : ""}`,
+    `[${receipt.reviewVerdict?.toUpperCase() ?? stateBadges[receipt.state]}] ${singleLine(receipt.id)}${title ? `  ${title}` : ""}`,
     `Role: ${singleLine(receipt.role)} (${singleLine(receipt.provider)}/${singleLine(receipt.model)})`,
     `Duration: ${formatDuration(receipt.durationMs)}`,
     `CWD: ${singleLine(receipt.cwd)}`,
@@ -73,6 +73,9 @@ export function formatRunSummary(receipt: RunStatusReceipt): string {
   if (receipt.timedOut) lines.push("Timed out: yes");
   if (receipt.reportFile) lines.push(`Report: ${singleLine(receipt.reportFile)}`);
   if (receipt.diffFile) lines.push(`Diff: ${singleLine(receipt.diffFile)}`);
+  if (receipt.verification) lines.push(`Verification: ${receipt.verification.status}`);
+  if (receipt.reviewVerdict) lines.push(`Review verdict: ${receipt.reviewVerdict}`);
+  if (receipt.proofReceiptFile) lines.push(`Proof: ${singleLine(receipt.proofReceiptFile)}`);
   if (summary) lines.push(`Summary: ${summary}`);
 
   return lines.join("\n") + "\n";
@@ -85,7 +88,7 @@ export function formatRunsTable(receipts: RunStatusReceipt[]): string {
     ["ID", "State", "Role", "Provider/Model", "Duration", "Title"],
     receipts.map((receipt) => [
       singleLine(receipt.id),
-      stateBadges[receipt.state],
+      receipt.reviewVerdict?.toUpperCase() ?? stateBadges[receipt.state],
       singleLine(receipt.role),
       `${singleLine(receipt.provider)}/${singleLine(receipt.model)}`,
       formatDuration(receipt.durationMs),

@@ -15,7 +15,7 @@ import {
 const exec = promisify(execFile);
 
 async function fixture(t: TestContext) {
-  const cwd = await mkdtemp(join(tmpdir(), "agent-crew-runner-"));
+  const cwd = await mkdtemp(join(tmpdir(), "agent crew runner-"));
   t.after(() => rm(cwd, { force: true, recursive: true }));
   return { cwd, runsDir: join(cwd, ".agent-crew", "runs") };
 }
@@ -118,20 +118,28 @@ test("bounds stdout and stderr independently while draining the worker pipes", a
   }
 });
 
-test("the 1s timeout kills a real worker and its descendant in under 3s", async (t) => {
+test("the 1s timeout kills a real worker, child, and grandchild in under 3s", async (t) => {
   const { cwd } = await fixture(t);
   const marker = join(cwd, "survived");
   const descendant = `
     const fs = require("node:fs");
     process.on("SIGTERM", () => {});
-    process.stdout.write("descendant ready\\n");
-    setTimeout(() => fs.writeFileSync(process.env.TEST_MARKER, "survived"), 2000);
+    process.stdout.write("grandchild ready\\n");
+    setTimeout(() => fs.appendFileSync(process.env.TEST_MARKER, "grandchild survived"), 2000);
+    setTimeout(() => {}, 10000);
+  `;
+  const child = `
+    const { spawn } = require("node:child_process");
+    process.on("SIGTERM", () => {});
+    process.stdout.write("child ready\\n");
+    spawn(process.execPath, ["-e", ${JSON.stringify(descendant)}], { stdio: "inherit" });
+    setTimeout(() => require("node:fs").appendFileSync(process.env.TEST_MARKER, "child survived"), 2000);
     setTimeout(() => {}, 10000);
   `;
   const role = customRole("worker", `
     const { spawn } = require("node:child_process");
     process.on("SIGTERM", () => {});
-    spawn(process.execPath, ["-e", ${JSON.stringify(descendant)}], { stdio: "inherit" });
+    spawn(process.execPath, ["-e", ${JSON.stringify(child)}], { stdio: "inherit" });
     setTimeout(() => {}, 10000);
   `);
   const start = performance.now();
@@ -143,7 +151,8 @@ test("the 1s timeout kills a real worker and its descendant in under 3s", async 
   assert.equal(result.receipt.state, "failed");
   assert.equal(result.receipt.timedOut, true);
   assert.match(result.receipt.summary, /Timed out after 1s/);
-  assert.match(result.stdout, /descendant ready/);
+  assert.match(result.stdout, /^child ready/m);
+  assert.match(result.stdout, /^grandchild ready/m);
   await delay(Math.max(0, 2300 - elapsed));
   await assert.rejects(access(marker), { code: "ENOENT" });
 });

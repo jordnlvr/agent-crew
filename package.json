@@ -1,6 +1,6 @@
 {
-  "name": "agent-crew",
-  "version": "0.1.0",
+  "name": "@jordnlvr/agent-crew",
+  "version": "0.2.0",
   "description": "Cross-platform multi-model coding-agent orchestrator CLI — dispatch role contracts across Claude, Codex, and Gemini with isolated git worktrees, hard timeout watchdogs, mandatory cross-provider review, and Cloudroom-compatible status receipts.",
   "type": "module",
   "license": "MIT",
@@ -11,7 +11,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/jordnlvr/agent-crew.git"
+    "url": "git+https://github.com/jordnlvr/agent-crew.git"
   },
   "keywords": [
     "ai-agents",
@@ -26,7 +26,7 @@
     "developer-tools"
   ],
   "bin": {
-    "agent-crew": "./dist/cli.js"
+    "agent-crew": "dist/cli.js"
   },
   "exports": {
     ".": {
@@ -49,7 +49,6 @@
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --test test/*.test.ts"
   },
-  "dependencies": {},
   "devDependencies": {
     "@types/node": "^22.15.0",
     "typescript": "^5.8.3"

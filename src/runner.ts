@@ -1,15 +1,17 @@
 import { execFile, spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { buildProviderInvocation, isPositiveTimeout, resolvePromptFile } from "./config.js";
+import { exportProof, isGitSha, proofPath } from "./proof.js";
 import {
   captureWorktreeDiff, createWorktree, findGitRoot, gitEnvironment, removeWorktree, resolveGitHead,
 } from "./worktree.js";
 import type {
-  CrewConfig, DispatchOptions, ProviderFamily, ReviewOptions, RoleDefinition, RunResult, RunStatusReceipt,
+  CrewConfig, DispatchOptions, ProviderFamily, ReviewOptions, ReviewVerdict, RoleDefinition,
+  RunResult, RunStatusReceipt, VerificationResult,
 } from "./types.js";
 
 const outputLimit = 512 * 1024;
@@ -126,15 +128,17 @@ interface WorkerResult {
   error?: string;
 }
 
-async function runWorker(
+export async function runWorker(
   invocation: ReturnType<typeof buildProviderInvocation>, cwd: string,
   env: NodeJS.ProcessEnv, timeoutSec: number,
+  spawnOptions: { shell?: boolean; windowsVerbatimArguments?: boolean } = {},
 ): Promise<WorkerResult> {
   const stdout = boundedOutput();
   const stderr = boundedOutput();
   const deadline = performance.now() + timeoutSec * 1000;
   const child = spawn(invocation.command, invocation.args, {
     cwd, env, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
+    ...spawnOptions,
   });
 
   return new Promise((resolveWorker) => {
@@ -186,6 +190,49 @@ function oneLine(value: string): string {
   return value.replace(/\s+/g, " ").trim();
 }
 
+function reviewVerdict(stdout: string): ReviewVerdict {
+  const firstLine = stdout.split(/\r?\n/).find((line) => line.trim())?.trim() ?? "";
+  const text = firstLine.replace(/^#{1,6}\s+/, "").replace(/\*\*|__/g, "")
+    .replace(/^Verdict\s*:\s*/i, "").trimStart();
+  if (/^(PASS|APPROVE)(?=$|[\s:.,!–—])/i.test(text)) return "approve";
+  if (/^(FAIL|REQUEST[ -]CHANGES)(?![\w-])/i.test(text)) return "request-changes";
+  if (/^COMMENT(?![\w-])/i.test(text)) return "comment";
+  return "inconclusive";
+}
+
+async function verify(
+  command: string, cwd: string, env: NodeJS.ProcessEnv, deadline: number, logFile: string,
+): Promise<{ result: VerificationResult; timedOut: boolean; message: string }> {
+  const start = performance.now();
+  const remaining = (deadline - start) / 1000;
+  let output: WorkerResult = {
+    timedOut: true, stdout: "", stderr: "", error: "No time remained for verification.",
+  };
+  if (remaining > 0) {
+    try {
+      output = await runWorker({ command, args: [] }, cwd, env, remaining, { shell: true });
+    } catch (error) {
+      output = { timedOut: false, stdout: "", stderr: "", error: (error as Error).message };
+    }
+  }
+  const durationMs = Math.round(performance.now() - start);
+  let message = output.error ?? (output.timedOut ? "Timed out." :
+    output.exitCode === undefined ? `Terminated by ${output.signal ?? "unknown signal"}.` :
+    `Exited with code ${output.exitCode}.`);
+  let status: VerificationResult["status"] = output.timedOut || output.error || output.exitCode === undefined
+    ? "error" : output.exitCode === 0 ? "pass" : "fail";
+  let savedLog: string | undefined;
+  try {
+    await writeFile(logFile, [output.stdout, output.stderr, message].filter(Boolean).join("\n"));
+    savedLog = logFile;
+  } catch (error) {
+    status = "error";
+    message = `Log write failed: ${(error as Error).message}`;
+  }
+  return { result: { command, status, exitCode: output.exitCode, durationMs, logFile: savedLog },
+    timedOut: output.timedOut, message };
+}
+
 function workerSummary(worker: WorkerResult, timeoutSec: number): string {
   if (worker.timedOut) return `Timed out after ${timeoutSec}s.`;
   if (worker.error) return oneLine(worker.error).slice(0, 180);
@@ -209,6 +256,8 @@ function reportText(receipt: RunStatusReceipt, worker: WorkerResult, artifactErr
     `- Timed out: ${receipt.timedOut}`,
     ...(receipt.worktreePath ? [`- Worktree: ${receipt.worktreePath} (${receipt.worktreeBranch})`] : []),
     ...(receipt.diffFile ? [`- Diff: ${receipt.diffFile}`] : []),
+    ...(receipt.verification ? [`- Verification: ${receipt.verification.status} (${receipt.verification.logFile ?? "log unavailable"})`] : []),
+    ...(receipt.reviewVerdict ? [`- Review verdict: ${receipt.reviewVerdict}`] : []),
   ];
   return [
     ...metadata, "", receipt.summary, "",
@@ -224,6 +273,10 @@ function findRole(config: CrewConfig, roleId: string): RoleDefinition {
 }
 
 export async function dispatchRole(options: DispatchOptions): Promise<RunResult> {
+  return executeRole(options, false);
+}
+
+async function executeRole(options: DispatchOptions, review: boolean): Promise<RunResult> {
   const { config, roleId } = options;
   const configuredRole = findRole(config, roleId);
   const role = {
@@ -234,12 +287,17 @@ export async function dispatchRole(options: DispatchOptions): Promise<RunResult>
   const timeoutSec = options.timeoutSec ?? role.timeoutSec ?? config.defaultTimeoutSec;
   if (!isPositiveTimeout(timeoutSec)) throw new Error("Timeout must be a positive number of seconds");
   if (options.keepWorktree && !options.worktree) throw new Error("--keep-worktree requires --worktree");
+  if (options.verify !== undefined && !options.verify.trim()) throw new Error("--verify must contain a command.");
+  if (options.checkName !== undefined && !options.checkName.trim()) throw new Error("--check-name must contain text.");
+  if (options.headSha !== undefined && !isGitSha(options.headSha)) throw new Error("--head-sha must be a 40-character Git SHA.");
 
   const cwd = resolve(options.cwd);
   const runsDir = resolve(cwd, options.runsDir ?? config.runsDir);
   const id = generateRunId(roleId);
   const reportPath = join(runsDir, `${id}.md`);
   const patchPath = join(runsDir, `${id}.diff`);
+  const verifyPath = join(runsDir, `${id}.verify.log`);
+  const proofDir = options.proofOut === undefined ? undefined : resolve(cwd, options.proofOut);
   const filePrompt = role.promptFile
     ? await readFile(await resolvePromptFile(cwd, role.promptFile), "utf8") : undefined;
   const prompt = [role.systemPrompt, filePrompt, options.task].filter(Boolean).join("\n\n");
@@ -251,32 +309,45 @@ export async function dispatchRole(options: DispatchOptions): Promise<RunResult>
     const invocation = buildProviderInvocation(role, prompt, workerCwd);
     const gitRoot = worktree?.worktreePath ?? await findGitRoot(cwd);
     const baseCommit = worktree?.baseCommit ?? (gitRoot ? await resolveGitHead(gitRoot) : undefined);
+    if (proofDir && !options.headSha && !gitRoot) {
+      throw new Error("Proof requires a Git repository or an explicit --head-sha.");
+    }
     const started = Date.now();
+    const deadline = performance.now() + timeoutSec * 1000;
     const startedAt = new Date(started).toISOString();
     const receipt: RunStatusReceipt = {
       schemaVersion: 1, id, title: options.title ?? `${role.name} run`, state: "running",
       updatedAt: startedAt, startedAt, role: roleId, name: role.name, provider: role.provider,
       model: role.model, cwd, worktreePath: worktree?.worktreePath, worktreeBranch: worktree?.branch,
       threadId: options.threadId, projectId: options.projectId, summary: "Worker is running.",
+      baseSha: baseCommit, checkName: options.checkName ?? (options.verify !== undefined ? "verify" : undefined),
     };
     const statusPath = await writeStatusReceiptAtomic(runsDir, receipt);
 
     let worker: WorkerResult;
+    const env = worktree ? gitEnvironment(options.env) : { ...process.env, ...options.env };
     try {
-      const env = worktree ? gitEnvironment(options.env) : { ...process.env, ...options.env };
       worker = await runWorker(invocation, workerCwd, env, timeoutSec);
     } catch (error) {
       worker = { timedOut: false, stdout: "", stderr: "", error: (error as Error).message };
     }
+    const workerPassed = worker.exitCode === 0 && !worker.timedOut && !worker.error;
+    const verification = workerPassed && options.verify !== undefined
+      ? await verify(options.verify, workerCwd, env, deadline, verifyPath) : undefined;
+    const headSha = gitRoot ? await resolveGitHead(gitRoot) : undefined;
 
     let diffPath: string | undefined;
+    let diffSha256: string | undefined;
     let artifactError: string | undefined;
     if (gitRoot) {
       try {
-        const patch = await captureWorktreeDiff(gitRoot, baseCommit, [statusPath, reportPath, patchPath]);
+        const ignored = [statusPath, reportPath, patchPath, verifyPath];
+        if (proofDir) ignored.push(proofPath(proofDir, id));
+        const patch = await captureWorktreeDiff(gitRoot, baseCommit, ignored);
         if (patch || worktree) {
           await writeFile(patchPath, patch);
           diffPath = patchPath;
+          diffSha256 = createHash("sha256").update(patch).digest("hex");
         }
       } catch (error) {
         artifactError = (error as Error).message;
@@ -284,17 +355,25 @@ export async function dispatchRole(options: DispatchOptions): Promise<RunResult>
     }
 
     const completed = Date.now();
+    const passed = workerPassed && !artifactError && (!verification || verification.result.status === "pass");
+    const reviewHeadChanged = review && baseCommit !== headSha;
     Object.assign(receipt, {
-      state: worker.exitCode === 0 && !worker.timedOut && !worker.error && !artifactError ? "succeeded" : "failed",
+      state: passed ? "succeeded" : "failed",
       updatedAt: new Date(completed).toISOString(),
       completedAt: new Date(completed).toISOString(),
       durationMs: completed - started,
       exitCode: worker.exitCode,
-      timedOut: worker.timedOut,
-      summary: artifactError && worker.exitCode === 0 && !worker.timedOut && !worker.error
-        ? `Diff capture failed: ${oneLine(artifactError).slice(0, 150)}` : workerSummary(worker, timeoutSec),
+      timedOut: worker.timedOut || Boolean(verification?.timedOut),
+      summary: verification && verification.result.status !== "pass"
+        ? `Verification failed: ${oneLine(verification.message).slice(0, 150)}`
+        : artifactError && workerPassed ? `Diff capture failed: ${oneLine(artifactError).slice(0, 150)}`
+        : reviewHeadChanged ? "Git HEAD changed during review." : workerSummary(worker, timeoutSec),
       reportFile: reportPath,
       diffFile: diffPath,
+      diffSha256,
+      headSha: headSha ?? options.headSha,
+      verification: verification?.result,
+      reviewVerdict: review ? passed && !reviewHeadChanged ? reviewVerdict(worker.stdout) : "inconclusive" : undefined,
     });
     try {
       await writeFile(reportPath, reportText(receipt, worker, artifactError));
@@ -304,6 +383,14 @@ export async function dispatchRole(options: DispatchOptions): Promise<RunResult>
       delete receipt.reportFile;
       await writeStatusReceiptAtomic(runsDir, receipt);
       throw error;
+    }
+    if (proofDir) {
+      try {
+        receipt.proofReceiptFile = (await exportProof(receipt, proofDir, undefined, options.headSha)).path;
+      } catch (error) {
+        await writeStatusReceiptAtomic(runsDir, receipt);
+        throw error;
+      }
     }
     await writeStatusReceiptAtomic(runsDir, receipt);
     return { receipt, stdout: worker.stdout, stderr: worker.stderr, reportPath, diffPath, statusPath };
@@ -349,8 +436,9 @@ export async function runReview(options: ReviewOptions): Promise<RunResult> {
     "", "Task summary", options.taskSummary.trim() || "(None supplied.)",
     "", "Diff", options.diffText.trim() ? options.diffText : "(No diff supplied. Review the current checkout against the task.)",
   ].join("\n");
-  return dispatchRole({
+  return executeRole({
     cwd: options.cwd, config: options.config, roleId: reviewer.id, title: `Review by ${reviewer.name}`, task,
     runsDir: options.runsDir, timeoutSec: options.timeoutSec, threadId: options.threadId, projectId: options.projectId,
-  });
+    proofOut: options.proofOut, headSha: options.headSha,
+  }, true);
 }

@@ -2,6 +2,16 @@ export type ProviderFamily = "claude" | "codex" | "gemini" | "custom";
 
 export type RunState = "queued" | "running" | "succeeded" | "failed" | "cancelled";
 
+export type ReviewVerdict = "approve" | "request-changes" | "comment" | "inconclusive";
+
+export interface VerificationResult {
+  command: string;
+  status: "pass" | "fail" | "error";
+  exitCode?: number;
+  durationMs: number;
+  logFile?: string;
+}
+
 export interface RoleDefinition {
   id: string;
   name: string;
@@ -50,6 +60,13 @@ export interface RunStatusReceipt {
   summary: string;
   reportFile?: string;
   diffFile?: string;
+  baseSha?: string;
+  headSha?: string;
+  diffSha256?: string;
+  verification?: VerificationResult;
+  reviewVerdict?: ReviewVerdict;
+  proofReceiptFile?: string;
+  checkName?: string;
 }
 
 export interface DispatchOptions {
@@ -67,6 +84,10 @@ export interface DispatchOptions {
   modelOverride?: string;
   providerOverride?: ProviderFamily;
   env?: Record<string, string>;
+  verify?: string;
+  proofOut?: string;
+  checkName?: string;
+  headSha?: string;
 }
 
 export interface ReviewOptions {
@@ -77,6 +98,8 @@ export interface ReviewOptions {
   cwd: string;
   config: CrewConfig;
   allowSameProvider?: boolean;
+  proofOut?: string;
+  headSha?: string;
   runsDir?: string;
   timeoutSec?: number;
   threadId?: string;

@@ -3,7 +3,9 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import { initProjectConfig, isPositiveTimeout, isProviderFamily, loadConfig } from "./config.js";
+import { diagnose, formatDiagnosis } from "./doctor.js";
 import { formatRolesList, formatRunsTable, formatRunSummary } from "./format.js";
+import { exportProof } from "./proof.js";
 import { dispatchRole, listRuns, readRun, runReview, selectCrossProviderReviewer } from "./runner.js";
 import { captureWorktreeDiff, findGitRoot, resolveGitHead } from "./worktree.js";
 
@@ -11,12 +13,16 @@ const help = `Usage: agent-crew <command> [options]
 
   init
   roles [--json]
+  doctor [--cwd <dir>] [--json] [--strict]
   run <role> (--task <text> | --task-file <path>) [--cwd <dir>]
       [--worktree] [--keep-worktree] [--timeout <sec>] [--runs-dir <dir>]
       [--model <m>] [--provider <p>] [--thread-id <id>] [--project-id <id>] [--json]
+      [--verify <command>] [--proof-out <dir>] [--check-name <name>] [--head-sha <sha>]
   review --builder-provider <claude|codex|gemini|custom> [--role <reviewer>]
       [--diff-file <path>] [--task <summary>] [--cwd <dir>]
       [--allow-same-provider] [--runs-dir <dir>] [--json]
+      [--proof-out <dir>] [--head-sha <sha>]
+  proof-export <runId> --out <dir> [--runs-dir <dir>] [--check-name <name>] [--head-sha <sha>] [--json]
   list [--runs-dir <dir>] [--json]
   status <runId> [--runs-dir <dir>] [--json]
   inspect <runId> [--runs-dir <dir>] [--json]
@@ -29,17 +35,21 @@ const string = { type: "string" } as const;
 const boolean = { type: "boolean" } as const;
 const output = { json: boolean };
 const runs = { ...output, "runs-dir": string };
+const proof = { "proof-out": string, "head-sha": string };
 const commandOptions = {
   init: {},
   roles: output,
+  doctor: { ...output, cwd: string, strict: boolean },
   run: {
-    ...runs, cwd: string, task: string, "task-file": string, worktree: boolean, "keep-worktree": boolean,
+    ...runs, ...proof, cwd: string, task: string, "task-file": string, worktree: boolean, "keep-worktree": boolean,
     timeout: string, model: string, provider: string, "thread-id": string, "project-id": string,
+    verify: string, "check-name": string,
   },
   review: {
-    ...runs, cwd: string, task: string, "builder-provider": string, role: string,
+    ...runs, ...proof, cwd: string, task: string, "builder-provider": string, role: string,
     "diff-file": string, "allow-same-provider": boolean,
   },
+  "proof-export": { ...runs, out: string, "check-name": string, "head-sha": string },
   list: runs,
   status: runs,
   inspect: runs,
@@ -73,7 +83,7 @@ async function main(args: string[]): Promise<number> {
     process.stdout.write(help);
     return 0;
   }
-  const expected = ["run", "status", "inspect"].includes(command) ? 1 : 0;
+  const expected = ["run", "status", "inspect", "proof-export"].includes(command) ? 1 : 0;
   if (positionals.length !== expected) {
     throw new Error(`Expected ${expected ? "one argument" : "no arguments"} for "${command}". Run agent-crew --help.`);
   }
@@ -89,6 +99,20 @@ async function main(args: string[]): Promise<number> {
   const config = await loadConfig(cwd);
   const runsDir = resolve(cwd, str("runs-dir") ?? config.runsDir);
   switch (command) {
+    case "doctor": {
+      const result = await diagnose(cwd, config);
+      print(json, result, () => formatDiagnosis(result));
+      return flag("strict") && (!result.git.ready || result.providers.some(({ ready }) => !ready)) ? 1 : 0;
+    }
+    case "proof-export": {
+      const out = str("out");
+      if (!out?.trim()) throw new Error("Provide --out <dir>.");
+      const receipt = await readRun(runsDir, positionals[0]);
+      if (!receipt) throw new Error(`Unknown run "${positionals[0]}"`);
+      const proof = await exportProof(receipt, resolve(cwd, out), str("check-name"), str("head-sha"));
+      print(json, proof.receipt, () => `${proof.path}\n`);
+      return 0;
+    }
     case "roles": {
       const roles = Object.values(config.roles);
       print(json, roles, () => formatRolesList(roles));
@@ -123,6 +147,7 @@ async function main(args: string[]): Promise<number> {
         roleId: positionals[0], task, cwd, config, runsDir, timeoutSec, providerOverride: provider,
         modelOverride: str("model"), threadId: str("thread-id"), projectId: str("project-id"),
         worktree: flag("worktree"), keepWorktree: flag("keep-worktree"),
+        verify: str("verify"), proofOut: str("proof-out"), checkName: str("check-name"), headSha: str("head-sha"),
       });
       print(json, result.receipt, () => formatRunSummary(result.receipt));
       return result.receipt.state === "succeeded" ? 0 : 1;
@@ -141,7 +166,7 @@ async function main(args: string[]): Promise<number> {
         : root ? await captureWorktreeDiff(root, await resolveGitHead(root)) : "";
       const result = await runReview({
         builderProvider, reviewerRoleId, allowSameProvider, diffText, taskSummary: str("task") ?? "",
-        cwd, config, runsDir,
+        cwd, config, runsDir, proofOut: str("proof-out"), headSha: str("head-sha"),
       });
       print(json, result.receipt, () => formatRunSummary(result.receipt));
       return result.receipt.state === "succeeded" ? 0 : 1;
