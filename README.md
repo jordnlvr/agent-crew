@@ -30,7 +30,7 @@ When the same model writes a patch and reviews it, it tends to nod along with it
 ### Install and check readiness
 
 ```sh
-npx --yes --package=@jordnlvr/agent-crew@0.2.0 -- agent-crew doctor --json
+npx --yes --package=@jordnlvr/agent-crew@0.2.1 -- agent-crew doctor --json
 npm install -g @jordnlvr/agent-crew
 agent-crew init
 agent-crew roles
@@ -69,7 +69,7 @@ Save a `proof-policy.json` in your repository and write proof receipts outside t
 ```sh
 agent-crew run tester --task "Inspect the test setup without editing files" --verify "npm test" --check-name test --proof-out ../receipts
 agent-crew review --builder-provider codex --diff-file ../pr.diff --proof-out ../receipts
-npx --yes @jordnlvr/pr-proof-gate@0.1.0 verify --head HEAD --policy ./proof-policy.json --receipts ../receipts
+npx --yes @jordnlvr/pr-proof-gate@0.1.1 verify --head HEAD --policy ./proof-policy.json --receipts ../receipts
 ```
 
 Use `agent-crew proof-export <runId> --out <dir>` to regenerate a `pr-proof-gate` v1 receipt from any completed run (`--runs-dir`, `--check-name`, `--head-sha`, `--json`).
